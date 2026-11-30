@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Night run (00:00): run ALL BatchRun*.ffs_batch in Documents, one by one.
+# Night run (00:00): run ALL BatchRun*.ffs_batch in BackupBatch, one by one.
 # Writes last-backup-report.json for morning Pachca. Does NOT send to Pachca.
 #
 # Important: FreeFileSync often hangs on sync.ffs_lock dialogs. This script:
@@ -9,7 +9,7 @@
 $ErrorActionPreference = 'Stop'
 
 # --- configure ---
-$BatchDir     = Join-Path $env:USERPROFILE 'Documents'
+$BatchDir     = 'C:\Users\admin\Desktop\BackupUsers\BackupBatch'
 $FreeFileSync = 'C:\Program Files\FreeFileSync\FreeFileSync.exe'
 $LogDir       = 'C:\Users\admin\Desktop\BackupUsers\BackupBatch\BackupBatchLogs'
 $TimeoutSec   = 6 * 60 * 60
