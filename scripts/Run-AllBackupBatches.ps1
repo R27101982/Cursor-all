@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 # --- configure ---
 $BatchDir     = Join-Path $env:USERPROFILE 'Documents'
 $FreeFileSync = 'C:\Program Files\FreeFileSync\FreeFileSync.exe'
-$LogDir       = Join-Path $env:USERPROFILE 'Documents\BackupBatchLogs'
+$LogDir       = 'C:\Users\admin\Desktop\BackupUsers\BackupBatch\BackupBatchLogs'
 $TimeoutSec   = 6 * 60 * 60
 $IdleHangSec  = 180   # if FFS CPU does not grow for this long -> treat as hung dialog
 $GapSec       = 3

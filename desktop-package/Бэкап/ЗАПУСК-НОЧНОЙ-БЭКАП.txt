@@ -7,7 +7,7 @@ Two scheduled tasks on LS1 (local time)
    Arguments:
      -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\Users\admin\Desktop\BackupUsers\Run-AllBackupBatches.ps1"
    User: admin
-   Writes: %USERPROFILE%\Documents\BackupBatchLogs\last-backup-report.json
+   Writes: C:\Users\admin\Desktop\BackupUsers\BackupBatch\BackupBatchLogs\last-backup-report.json
 
 2) MORNING 09:00 — send report to Pachca
    Name: FreeFileSync Morning Pachca Report

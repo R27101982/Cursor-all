@@ -5,7 +5,7 @@
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$LogDir     = Join-Path $env:USERPROFILE 'Documents\BackupBatchLogs'
+$LogDir     = 'C:\Users\admin\Desktop\BackupUsers\BackupBatch\BackupBatchLogs'
 $ReportPath = Join-Path $LogDir 'last-backup-report.json'
 $ConfigPath = Join-Path $ScriptDir 'pachca-config.ps1'
 $Sender     = Join-Path $ScriptDir 'Send-PachcaMessage.ps1'
