@@ -109,6 +109,19 @@ function Ensure-BatchUnattended([string]$BatchPath) {
         $changed = $true
     }
 
+    # Versioning and the backup copy must use the local disk. \\LS1\Backup goes
+    # through the share, which denies creating folders, so FreeFileSync skips the overwrite.
+    $localBackup = 'C:\Users\admin\Desktop\Backup'
+    $sharePrefix = '\\LS1\Backup'
+    foreach ($node in @($root.SelectNodes('//VersioningFolder') + $root.SelectNodes('//Pair/Right'))) {
+        $text = [string]$node.InnerText
+        if (-not $text) { continue }
+        if (-not $text.StartsWith($sharePrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $node.InnerText = $localBackup + $text.Substring($sharePrefix.Length)
+        Write-Log ("     local path {0}" -f $node.InnerText)
+        $changed = $true
+    }
+
     if (-not $changed) {
         Write-Log '     batch already unattended (no change)'
         return
