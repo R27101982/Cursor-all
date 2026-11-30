@@ -18,11 +18,11 @@ Two scheduled tasks on LS1 (local time)
    User: admin
    Needs: pachca-config.ps1 + Send-PachcaMessage.ps1 in same folder
 
-Report in Pachca includes:
-  - date / time window
-  - user (from BatchRunNAME)
-  - OK / FAIL
-  - real errors only
+Report in Pachca (latest run in BackupBatchLogs):
+  - date and start time of the whole run
+  - Done: count of finished backups (names are not listed)
+  - Failed: count of backups that did not finish, for any reason
+  - name and error text only for the failed ones
   - ignores sync.ffs_lock / sync.ffs_db Access Denied on user shares
 
 Files in C:\Users\admin\Desktop\BackupUsers\:
