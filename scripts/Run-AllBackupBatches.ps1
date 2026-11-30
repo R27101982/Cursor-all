@@ -229,15 +229,6 @@ function Invoke-FfsBatch {
             default { 'unknown' }
         }
         Write-Log ("     exit code {0} ({1}), {2}s" -f $exitCode, $meaning, [int]((Get-Date) - $t0).TotalSeconds)
-
-        foreach ($f in @($outFile, $errFile)) {
-            if (-not (Test-Path -LiteralPath $f)) { continue }
-            $lines = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue |
-                Where-Object { $_ -and $_.Trim() } | Select-Object -First 6)
-            foreach ($l in $lines) {
-                Write-Log ("     > {0}" -f $l.Trim())
-            }
-        }
     }
 
     return [pscustomobject]@{
@@ -249,37 +240,107 @@ function Invoke-FfsBatch {
     }
 }
 
-function Get-RecentErrorLines([datetime]$Since) {
-    $out = New-Object System.Collections.Generic.List[string]
-    # Only FreeFileSync's own logs - our run log and report json would be read back as "errors"
-    $files = @()
-    $files += @(Get-ChildItem -LiteralPath $LogDir -File -ErrorAction SilentlyContinue |
-        Where-Object {
-            $_.LastWriteTime -ge $Since.AddMinutes(-1) -and
-            $_.Name -notlike 'run_*.log' -and
-            $_.Name -notlike '*.out.txt' -and
-            $_.Name -notlike '*.err.txt' -and
-            $_.Extension -ne '.json'
-        })
+function Read-FfsResultJson([string]$OutFile) {
+    # FreeFileSync prints the real result as JSON on stdout. The process exit code
+    # stays empty (-1) for this GUI program, so the JSON is the result that counts.
+    if (-not (Test-Path -LiteralPath $OutFile)) { return $null }
+    $raw = Get-Content -LiteralPath $OutFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+    if (-not $raw) { $raw = Get-Content -LiteralPath $OutFile -Raw -Encoding Default -ErrorAction SilentlyContinue }
+    if (-not $raw) { return $null }
+    $raw = $raw.TrimStart([char]0xFEFF).Trim()
+    $start = $raw.IndexOf('{')
+    $end = $raw.LastIndexOf('}')
+    if ($start -lt 0 -or $end -le $start) { return $null }
+    try {
+        return ($raw.Substring($start, $end - $start + 1) | ConvertFrom-Json)
+    } catch {
+        Write-Log ("     WARN result JSON unreadable: {0}" -f $_.Exception.Message)
+        return $null
+    }
+}
+
+function Get-FfsLogProblems([string]$LogFile) {
+    # Reads the HTML/text log of THIS job only. Returns whether the file was read
+    # and the error lines that are not the expected read-only lock/database noise.
+    $none = [pscustomobject]@{ Found = $false; Problems = @() }
+    if (-not $LogFile) { return $none }
+    if (-not (Test-Path -LiteralPath $LogFile)) { return $none }
+
+    $raw = Get-Content -LiteralPath $LogFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+    if (-not $raw) { $raw = Get-Content -LiteralPath $LogFile -Raw -Encoding Default -ErrorAction SilentlyContinue }
+    if (-not $raw) { return $none }
+
+    $text = $raw -replace '(?s)<script[^>]*>.*?</script>', '' -replace '(?s)<style[^>]*>.*?</style>', ''
+    $text = $text -replace '<[^>]+>', "`n"
+    $text = [System.Net.WebUtility]::HtmlDecode($text)
 
     $ruErr = -join ([char[]]@(0x043E,0x0448,0x0438,0x0431))
-    $ruAtt = -join ([char[]]@(0x0412,0x043D,0x0438,0x043C,0x0430))
-    $ruImp = -join ([char[]]@(0x043D,0x0435,0x0432,0x043E,0x0437))
-
-    foreach ($f in ($files | Sort-Object FullName -Unique)) {
-        try {
-            $content = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
-            if (-not $content) {
-                $content = Get-Content -LiteralPath $f.FullName -Encoding Default -ErrorAction SilentlyContinue
-            }
-            foreach ($line in $content) {
-                if ($line -match '(?i)error|warning|access_denied' -or $line -match $ruErr -or $line -match $ruAtt -or $line -match $ruImp) {
-                    $out.Add(('{0} | {1}' -f $f.Name, $line.Trim())) | Out-Null
-                }
-            }
-        } catch { }
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($line in ($text -split "`r?`n")) {
+        $t = $line.Trim()
+        if (-not $t) { continue }
+        $isError = $t -match '(?i)error' -or $t -match $ruErr -or $t -match 'ERROR_[A-Z0-9_]+'
+        if (-not $isError) { continue }
+        if (Test-IsBenignSourceError $t) { continue }
+        if ($t.Length -gt 240) { $t = $t.Substring(0, 240) }
+        if ($found -notcontains $t) { $found.Add($t) | Out-Null }
+        if ($found.Count -ge 8) { break }
     }
-    return $out.ToArray()
+    return [pscustomobject]@{ Found = $true; Problems = $found.ToArray() }
+}
+
+function Get-FfsOutcome($Data, $LogInfo) {
+    # success / warning with zero errors is a completed sync.
+    # error is a failure, unless every logged error is the ignored lock noise.
+    if (-not $Data -or -not $Data.syncResult) {
+        return [pscustomobject]@{ Status = 'FAIL'; Messages = @('FreeFileSync returned no result') }
+    }
+    $result = [string]$Data.syncResult
+    $errors = 0
+    if ($null -ne $Data.errors) { $errors = [int]$Data.errors }
+
+    if ($result -eq 'cancelled') {
+        return [pscustomobject]@{ Status = 'FAIL'; Messages = @('Synchronization was cancelled') }
+    }
+    if ($result -eq 'success' -or ($result -eq 'warning' -and $errors -eq 0)) {
+        return [pscustomobject]@{ Status = 'OK'; Messages = @() }
+    }
+    if ($LogInfo -and $LogInfo.Found -and @($LogInfo.Problems).Count -eq 0) {
+        return [pscustomobject]@{ Status = 'OK'; Messages = @() }
+    }
+    if ($LogInfo -and @($LogInfo.Problems).Count -gt 0) {
+        return [pscustomobject]@{ Status = 'FAIL'; Messages = @($LogInfo.Problems) }
+    }
+    return [pscustomobject]@{
+        Status   = 'FAIL'
+        Messages = @(("FreeFileSync reported {0} errors" -f $errors))
+    }
+}
+
+function Measure-FfsResult([string]$OutFile) {
+    $data = Read-FfsResultJson $OutFile
+    $logInfo = $null
+    if ($data) {
+        $total = 0
+        $done = 0
+        $warn = 0
+        $err = 0
+        if ($null -ne $data.totalItems) { $total = [int]$data.totalItems }
+        if ($null -ne $data.processedItems) { $done = [int]$data.processedItems }
+        if ($null -ne $data.warnings) { $warn = [int]$data.warnings }
+        if ($null -ne $data.errors) { $err = [int]$data.errors }
+        Write-Log ("     result={0} errors={1} warnings={2} copied={3}/{4} time={5}s" -f `
+            $data.syncResult, $err, $warn, $done, $total, $data.totalTimeSec)
+        if ($data.logFile) { $logInfo = Get-FfsLogProblems ([string]$data.logFile) }
+    } else {
+        Write-Log '     result JSON missing'
+    }
+    $outcome = Get-FfsOutcome $data $logInfo
+    return [pscustomobject]@{
+        Status   = $outcome.Status
+        Messages = @($outcome.Messages)
+        Data     = $data
+    }
 }
 
 Write-Log ("START batch folder: {0}" -f $BatchDir)
@@ -306,8 +367,11 @@ foreach ($b in $batches) {
     $jobStart = Get-Date
 
     $rawErrors = New-Object System.Collections.Generic.List[string]
-    $status = 'OK'
+    $status = 'FAIL'
     $exitCode = -1
+    $syncResult = ''
+    $copiedItems = $null
+    $seenItems = $null
 
     try {
         Stop-FreeFileSync
@@ -321,10 +385,10 @@ foreach ($b in $batches) {
         $outFile = $run.OutFile
         $errFile = $run.ErrFile
 
-        # Exit 0/1 = fine, 2 = errors, 3 = cancelled. A non-zero exit after a few
-        # seconds means FFS refused the config file, so fall back to the saved original.
+        # A run that exits in a few seconds without the result JSON was rejected
+        # (bad config). Restore the saved original and try once more.
         $backup = $b.FullName + '.bak'
-        if ($waitResult -eq 'EXIT' -and $exitCode -ge 2 -and
+        if ($waitResult -eq 'EXIT' -and -not (Read-FfsResultJson $outFile) -and
             $run.Seconds -lt 20 -and (Test-Path -LiteralPath $backup)) {
             Write-Log ("     failed in {0}s - restoring original config and retrying" -f $run.Seconds)
             Copy-Item -LiteralPath $backup -Destination $b.FullName -Force
@@ -337,40 +401,30 @@ foreach ($b in $batches) {
             $errFile = $run.ErrFile
         }
 
-        if ($waitResult -eq 'HUNG') {
-            # Typical: lock warning dialog with no CPU - sync may already be done
-            Write-Log ("     hung (no CPU {0}s) - kill and continue queue for {1}" -f $IdleHangSec, $b.Name)
+        if ($waitResult -eq 'HUNG' -or $waitResult -eq 'TIMEOUT') {
+            Write-Log ("     {0} - stop FreeFileSync and continue queue" -f $waitResult)
             Stop-FreeFileSync
-            $status = 'OK'
-            $exitCode = 1
-            Write-Log ("OK   {0} (closed hung FFS dialog, continued)" -f $b.Name)
-        } elseif ($waitResult -eq 'TIMEOUT') {
-            Write-Log ("     TIMEOUT - kill FreeFileSync for {0}" -f $b.Name)
-            Stop-FreeFileSync
-            $status = 'FAIL'
-            $rawErrors.Add('TIMEOUT waiting for FreeFileSync') | Out-Null
-        } elseif ($waitResult -eq 'EXIT' -or $waitResult -eq 'GONE') {
-            $recent = @(Get-RecentErrorLines -Since $jobStart)
-            foreach ($e in $recent) { $rawErrors.Add($e) | Out-Null }
-            if (Test-Path -LiteralPath $errFile) {
-                Get-Content -LiteralPath $errFile -ErrorAction SilentlyContinue | ForEach-Object {
-                    if ($_ -and $_.Trim()) { $rawErrors.Add($_.Trim()) | Out-Null }
-                }
-            }
+        }
 
-            $realErrors = @($rawErrors | Where-Object { -not (Test-IsBenignSourceError $_) })
-            if ($exitCode -eq 0 -or $exitCode -eq 1) {
-                $status = 'OK'
-                Write-Log ("OK   {0} exit={1}" -f $b.Name, $exitCode)
-            } elseif ($realErrors.Count -eq 0 -and ($exitCode -eq 2 -or $exitCode -lt 0)) {
-                $status = 'OK'
-                Write-Log ("OK   {0} exit={1} (only ignorable source-lock errors)" -f $b.Name, $exitCode)
-            } else {
-                $status = 'FAIL'
-                Write-Log ("FAIL {0} exit={1} realErrors={2}" -f $b.Name, $exitCode, $realErrors.Count)
-                foreach ($e in ($realErrors | Select-Object -First 5)) {
-                    Write-Log ("     ! {0}" -f $e)
-                }
+        $judged = Measure-FfsResult $outFile
+        $status = $judged.Status
+        foreach ($m in @($judged.Messages)) {
+            if ($m) { $rawErrors.Add([string]$m) | Out-Null }
+        }
+        if ($judged.Data) {
+            $syncResult = [string]$judged.Data.syncResult
+            if ($null -ne $judged.Data.processedItems) { $copiedItems = [int]$judged.Data.processedItems }
+            if ($null -ne $judged.Data.totalItems) { $seenItems = [int]$judged.Data.totalItems }
+        } elseif ($waitResult -eq 'HUNG' -or $waitResult -eq 'TIMEOUT') {
+            $rawErrors.Add(("FreeFileSync {0} before writing a result" -f $waitResult)) | Out-Null
+        }
+
+        if ($status -eq 'OK') {
+            Write-Log ("OK   {0} {1} copied={2}/{3}" -f $b.Name, $syncResult, $copiedItems, $seenItems)
+        } else {
+            Write-Log ("FAIL {0} {1}" -f $b.Name, $syncResult)
+            foreach ($m in (@($judged.Messages) | Select-Object -First 5)) {
+                Write-Log ("     ! {0}" -f $m)
             }
         }
     } catch {
@@ -390,6 +444,9 @@ foreach ($b in $batches) {
         Batch         = $b.Name
         Status        = $status
         ExitCode      = $exitCode
+        SyncResult    = $syncResult
+        CopiedItems   = $copiedItems
+        SeenItems     = $seenItems
         DurationSec   = $sec
         StartedLocal  = $jobStart.ToString('yyyy-MM-dd HH:mm:ss')
         FinishedLocal = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
